@@ -66,7 +66,6 @@ impl From<FactorioError> for RunProcessingError {
                 }
             }
             FactorioError::ModInfoReadFailed(_) => ErrorClass::Retryable,
-            FactorioError::ReplayTimeout => ErrorClass::Final,
             FactorioError::IoError(_) => ErrorClass::Retryable,
         };
         RunProcessingError::from_error(class, &e)

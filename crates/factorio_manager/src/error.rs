@@ -54,9 +54,6 @@ pub enum FactorioError {
         detail: Option<String>,
     },
 
-    #[error("Replay timeout: no log messages produced for 5 minutes")]
-    ReplayTimeout,
-
     #[error("IO error: {0}")]
     IoError(#[from] io::Error),
 }

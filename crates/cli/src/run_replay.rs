@@ -242,7 +242,12 @@ async fn record_output(
             _ = sleep(remaining_time), if remaining_time > Duration::ZERO => {
                 drop(stream);
                 process.terminate();
-                return Err(FactorioError::ReplayTimeout);
+                let msg = format!("No log messages produced for {}s, stopping replay", timeout_duration.as_secs());
+                writeln!(log_file, "{msg}")?;
+                info!("{msg}");
+                max_level = max_level.max(MsgLevel::Warn);
+                messages.push(msg);
+                break;
             }
         }
     }
