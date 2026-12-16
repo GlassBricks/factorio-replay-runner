@@ -3,7 +3,7 @@ polling:
   lookback_days: 30
 
 bot_notifier:
-  bot_url: http://85.215.209.154:9980
+  bot_url: http://78.154.103.2:9980
 
 zip_downloader:
   allowed_domains:
