@@ -122,7 +122,7 @@ async fn run_and_log_replay_inner(
             process.wait().await?
         }
     };
-    if !exit_status.success() && !output.exited_via_script {
+    if matches!(output.stop_reason, StopReason::StreamClosed) && !exit_status.success() {
         let detail = extract_error_from_log(&instance.log_file_path());
         return Err(FactorioError::ProcessExitedUnsuccessfully {
             exit_code: exit_status.code(),
@@ -136,8 +136,8 @@ async fn run_and_log_replay_inner(
     let bench_output = record_output(&mut bench_process, &mut log_file).await?;
     terminate_and_wait(&mut bench_process).await;
 
-    let win_condition_not_completed =
-        rules.replay_scripts.win_on_scenario_finished && !output.exited_via_script;
+    let win_condition_not_completed = rules.replay_scripts.win_on_scenario_finished
+        && !matches!(output.stop_reason, StopReason::ScriptExit);
 
     let max_msg_level = output.max_level.max(bench_output.max_level);
     let mut messages = output.messages;
@@ -146,7 +146,7 @@ async fn run_and_log_replay_inner(
     if win_condition_not_completed {
         let msg = "win_on_scenario_finished enabled but scenario never completed";
         messages.push(msg.to_string());
-        writeln!(log_file, "VERIFICATION FAILED: {msg}")?;
+        log_line(&mut log_file, format!("VERIFICATION FAILED: {msg}"))?;
     }
 
     Ok(ReplayReport {
@@ -154,6 +154,11 @@ async fn run_and_log_replay_inner(
         win_condition_not_completed,
         messages,
     })
+}
+
+fn log_line(log_file: &mut File, msg: impl std::fmt::Display) -> std::io::Result<()> {
+    let ts = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S%.3f UTC");
+    writeln!(log_file, "[{ts}] {msg}")
 }
 
 async fn terminate_and_wait(process: &mut FactorioProcess) {
@@ -193,10 +198,20 @@ fn copy_factorio_log(instance: &FactorioInstance, log_path: &Path) {
     }
 }
 
+/// Why `record_output` stopped reading the process output.
+enum StopReason {
+    /// The replay script signaled exit; we terminated the process.
+    ScriptExit,
+    /// The watchdog fired: no messages within the timeout; we terminated the process.
+    IdleTimeout,
+    /// Stdout closed; the process ended on its own.
+    StreamClosed,
+}
+
 /// returns when stdout closes.
 struct RecordOutputResult {
     max_level: MsgLevel,
-    exited_via_script: bool,
+    stop_reason: StopReason,
     messages: Vec<String>,
 }
 
@@ -208,9 +223,17 @@ async fn record_output(
 
     let mut max_level = MsgLevel::Info;
     let mut messages = Vec::new();
-    let timeout_duration = Duration::from_secs(60);
+    // Before game hour 2 the replay script only logs every 18000 ticks, so the
+    // watchdog only tolerates replays above 18000/timeout UPS. Healthy replays
+    // have been observed below 300 UPS (60s timeout) but not below 60 UPS.
+    let timeout_duration = Duration::from_secs(
+        std::env::var("REPLAY_IDLE_TIMEOUT_SECS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(300),
+    );
     let mut last_message_time = Instant::now();
-    let mut exited_successfully = false;
+    let mut stop_reason = StopReason::StreamClosed;
 
     loop {
         let time_since_last_msg = last_message_time.elapsed();
@@ -222,7 +245,7 @@ async fn record_output(
             item = stream.next() => {
                 match item {
                     Some(StreamItem::Message(msg)) => {
-                        writeln!(log_file, "{}", msg)?;
+                        log_line(log_file, &msg)?;
                         max_level = max_level.max(msg.level);
                         if msg.level >= MsgLevel::Warn {
                             messages.push(msg.message.clone());
@@ -230,10 +253,10 @@ async fn record_output(
                         last_message_time = Instant::now();
                     }
                     Some(StreamItem::Exit(exit)) => {
-                        writeln!(log_file, "{}", exit)?;
+                        log_line(log_file, &exit)?;
                         drop(stream);
                         process.terminate();
-                        exited_successfully = true;
+                        stop_reason = StopReason::ScriptExit;
                         break;
                     }
                     None => break,
@@ -243,22 +266,23 @@ async fn record_output(
                 drop(stream);
                 process.terminate();
                 let msg = format!("No log messages produced for {}s, stopping replay", timeout_duration.as_secs());
-                writeln!(log_file, "{msg}")?;
+                log_line(log_file, &msg)?;
                 info!("{msg}");
                 max_level = max_level.max(MsgLevel::Warn);
                 messages.push(msg);
+                stop_reason = StopReason::IdleTimeout;
                 break;
             }
         }
     }
 
-    if exited_successfully {
+    if matches!(stop_reason, StopReason::ScriptExit) {
         info!("Replay finished");
     }
 
     Ok(RecordOutputResult {
         max_level,
-        exited_via_script: exited_successfully,
+        stop_reason,
         messages,
     })
 }
