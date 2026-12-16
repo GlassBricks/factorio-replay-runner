@@ -1,4 +1,5 @@
 use crate::daemon::database::{connection::Database, types::RunStatus};
+use anyhow::Context;
 use log::{info, warn};
 use reqwest::Client;
 use std::time::Duration;
@@ -34,7 +35,10 @@ pub async fn run_bot_notifier_actor(
     auth_token: String,
 ) -> Result<(), anyhow::Error> {
     info!("Starting bot notifier");
-    let client = Client::new();
+    let client = Client::builder()
+        .timeout(Duration::from_secs(15))
+        .build()
+        .context("Failed to build bot notifier HTTP client")?;
 
     retry_unnotified(&db, &client, &config, &auth_token).await;
     send_heartbeat(&db, &client, &config, &auth_token).await;
