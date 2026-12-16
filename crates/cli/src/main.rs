@@ -139,14 +139,22 @@ fn setup_signal_handler() -> Result<CancellationToken> {
     let token = CancellationToken::new();
     let cloned = token.clone();
     tokio::spawn(async move {
-        let mut sigint = signal::unix::signal(SignalKind::interrupt())?;
-        let mut sigterm = signal::unix::signal(SignalKind::terminate())?;
+        let mut sigint = signal::unix::signal(SignalKind::interrupt())
+            .expect("failed to register SIGINT handler");
+        let mut sigterm = signal::unix::signal(SignalKind::terminate())
+            .expect("failed to register SIGTERM handler");
         tokio::select! {
             _ = sigint.recv() => log::info!("Received SIGINT, shutting down..."),
             _ = sigterm.recv() => log::info!("Received SIGTERM, shutting down..."),
         }
         cloned.cancel();
-        Ok::<(), std::io::Error>(())
+
+        tokio::select! {
+            _ = sigint.recv() => {},
+            _ = sigterm.recv() => {},
+        }
+        log::warn!("Received second interrupt, forcing exit");
+        std::process::exit(130);
     });
     Ok(token)
 }
